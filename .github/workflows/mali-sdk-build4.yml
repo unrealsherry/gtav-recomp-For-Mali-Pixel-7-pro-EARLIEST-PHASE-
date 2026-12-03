@@ -198,6 +198,7 @@ jobs:
           echo "=== BUILD SUCCESSFUL ==="
           tail -n 15 build.log
 
+     
       - name: Install and collect libraries
         shell: bash
         run: |
@@ -205,39 +206,68 @@ jobs:
 
           cd src/gtav-recomp-src/rexglue-sdk
 
-          cmake --install out/build/android-arm64 \
-            > inst.log 2>&1 || {
-              tail -n 80 inst.log
-              exit 1
-            }
+          cmake --install out/build/android-arm64
 
-          mkdir -p "$GITHUB_WORKSPACE/mali-libs"
+          OUT="$GITHUB_WORKSPACE/mali-libs"
+          DEBUG="$GITHUB_WORKSPACE/mali-debug-symbols"
 
-          mapfile -t LIBS < <(
-            find out/install/android-arm64 -type f -name "*.so"
-          )
+          mkdir -p "$OUT" "$DEBUG"
 
-          if [ "${#LIBS[@]}" -eq 0 ]; then
-            echo "ERROR: No shared libraries found."
-            exit 1
-          fi
-
-          for lib in "${LIBS[@]}"; do
-            cp -v "$lib" "$GITHUB_WORKSPACE/mali-libs/"
-          done
+          find out/install/android-arm64 -type f -name "*.so" \
+            -exec cp -v {} "$OUT/" \;
 
           LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
 
-          if [ -f "$LIBCXX" ]; then
-            cp -v "$LIBCXX" "$GITHUB_WORKSPACE/mali-libs/"
-          fi
+          cp -v "$LIBCXX" "$OUT/"
 
-          echo "=== COLLECTED LIBRARIES ==="
-          ls -lh "$GITHUB_WORKSPACE/mali-libs"
+          echo "=== PRESERVE UNSTRIPPED COPIES ==="
+          cp -v "$OUT"/*.so "$DEBUG/"
 
+          STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          echo "=== STRIP RELEASE LIBRARIES ==="
+
+          for name in librexgpu-xenos.so librexruntime.so libc++_shared.so; do
+            echo "Before stripping:"
+            ls -lh "$OUT/$name"
+
+            "$STRIP" --strip-unneeded "$OUT/$name"
+
+            echo "After stripping:"
+            ls -lh "$OUT/$name"
+
+                       echo "=== VERIFY 16 KB ELF ALIGNMENT: $name ==="
+
+            LOAD_ALIGNMENTS="$("$READELF" -lW "$OUT/$name" | awk '$1 == "LOAD" {print $NF}')"
+
+            if [ -z "$LOAD_ALIGNMENTS" ]; then
+              echo "ERROR: No ELF LOAD segments found"
+              exit 1
+            fi
+
+            while IFS= read -r alignment; do
+              value=$((alignment))
+
+              if (( value < 16384 || value % 16384 != 0 )); then
+                echo "ERROR: Invalid ELF alignment: $alignment"
+                exit 1
+              fi
+
+              echo "LOAD alignment OK: $alignment"
+            done <<< "$LOAD_ALIGNMENTS"
+
+            
       - name: Upload Mali SDK libraries
         uses: actions/upload-artifact@v4
         with:
           name: mali-sdk-libs
           path: mali-libs/
+          if-no-files-found: error
+
+      - name: Upload unstripped debugging libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: mali-sdk-debug-symbols
+          path: mali-debug-symbols/
           if-no-files-found: error
