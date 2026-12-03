@@ -1,0 +1,25 @@
+name: mali-recon3
+on: workflow_dispatch
+jobs:
+  recon:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download and extract
+        run: |
+          curl -sL --fail -o src.tar.xz https://github.com/andrewnakas/gtav-recomp/releases/download/v0.3.0/gtav-recomp-src-v0.3.0.tar.xz
+          mkdir src
+          tar --warning=no-unknown-keyword -xf src.tar.xz -C src 2>/dev/null || true
+      - name: Command processor uses
+        run: |
+          F=src/gtav-recomp-src/rexglue-sdk/src/graphics/vulkan/command_processor.cpp
+          echo "=== 785-810"; sed -n 785,810p $F
+          echo "=== 925-945"; sed -n 925,945p $F
+          echo "=== 3625-3645"; sed -n 3625,3645p $F
+      - name: Shader translator use
+        run: |
+          F=src/gtav-recomp-src/rexglue-sdk/src/graphics/pipeline/shader/spirv_translator.cpp
+          sed -n 40,60p $F
+          grep -n -i "memexport\|stores_and_atomics" $F | head -30
+      - name: Memexport mentions
+        run: |
+          grep -rn -i "memexport" src/gtav-recomp-src/rexglue-sdk/src/graphics/vulkan/command_processor.cpp | head -20
