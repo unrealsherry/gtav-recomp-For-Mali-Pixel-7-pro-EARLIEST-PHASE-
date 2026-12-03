@@ -1,0 +1,243 @@
+
+name: mali-sdk-build4
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download and extract source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fsSL -o src.tar.xz https://github.com/andrewnakas/gtav-recomp/releases/download/v0.3.0/gtav-recomp-src-v0.3.0.tar.xz
+
+          mkdir -p src
+          tar --warning=no-unknown-keyword -xf src.tar.xz -C src
+          rm src.tar.xz
+
+          echo "=== SOURCE TREE ==="
+          ls src/gtav-recomp-src
+
+          test -d src/gtav-recomp-src/rexglue-sdk
+
+      - name: Apply author's ReXGlue SDK patch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK="src/gtav-recomp-src/rexglue-sdk"
+
+          PATCH_FILE="$(find src/gtav-recomp-src -type f -name 'rexglue-sdk-gtav-linux.patch' -print -quit)"
+
+          if [ -z "$PATCH_FILE" ]; then
+            echo "ERROR: ReXGlue SDK patch not found."
+            echo "Available patches:"
+            find src/gtav-recomp-src -type f -name "*.patch"
+            exit 1
+          fi
+
+          echo "Using patch: $PATCH_FILE"
+
+          echo "=== CHECK PATCH ==="
+          patch --dry-run --batch -p1 -d "$SDK" < "$PATCH_FILE"
+
+          echo "=== APPLY PATCH ==="
+          patch --batch -p1 -d "$SDK" < "$PATCH_FILE"
+
+          echo "=== VERIFY ANDROID UI CONFIGURATION ==="
+          grep -n -A8 -B2 'if(ANDROID)' "$SDK/src/ui/CMakeLists.txt"
+
+          grep -q 'if(ANDROID)' "$SDK/src/ui/CMakeLists.txt"
+
+          echo "AUTHOR ANDROID PATCH VERIFIED"
+
+      - name: Make the two Mali edits
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          base = "src/gtav-recomp-src/rexglue-sdk/src/"
+
+          def patch(path, anchor, old, new):
+              p = base + path
+
+              with open(p, encoding="utf-8") as f:
+                  s = f.read()
+
+              i = s.index(anchor)
+
+              if old not in s[i:]:
+                  raise RuntimeError(f"Target not found in {path}")
+
+              j = s.index(old, i)
+              s = s[:j] + new + s[j + len(old):]
+
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
+
+              print("PATCHED:", path)
+
+          patch(
+              "ui/vulkan/vulkan_device.cpp",
+              "doesn't support vertexPipelineStoresAndAtomics",
+              "return nullptr;",
+              "// Mali: continue without vertexPipelineStoresAndAtomics"
+          )
+
+          patch(
+              "graphics/vulkan/command_processor.cpp",
+              "Vulkan vertexPipelineStoresAndAtomics is required for GPU emulation and",
+              "return false;",
+              "// Mali: continue without vertexPipelineStoresAndAtomics"
+          )
+          PY
+
+      - name: Fix archive quirks and submodule markers
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd src/gtav-recomp-src/rexglue-sdk
+
+          find . -name '._*' -delete
+
+          for d in thirdparty/*/; do
+            [ -d "$d" ] || continue
+            [ -e "${d}.git" ] || mkdir -p "${d}.git"
+          done
+
+          test -f thirdparty/cli11/CMakeLists.txt
+          test -d thirdparty/cli11/.git
+
+          echo "CLI11 SOURCE AND MARKER VERIFIED"
+
+      - name: Install Android NDK r29
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+
+          mkdir -p "$HOME/ndk"
+          unzip -q ndk.zip -d "$HOME/ndk"
+          rm ndk.zip
+
+          NDK_DIR="$(find "$HOME/ndk" -maxdepth 1 -type d -name 'android-ndk-*' -print -quit)"
+
+          test -n "$NDK_DIR"
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+
+          ninja --version
+
+      - name: Configure SDK for Android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd src/gtav-recomp-src/rexglue-sdk
+
+          echo "=== ANDROID CONFIGURATION CHECK ==="
+
+          grep -n -A8 -B2 'if(ANDROID)' src/ui/CMakeLists.txt
+
+          test -d thirdparty/cli11/.git
+
+          rm -rf out/build/android-arm64
+          rm -rf out/install/android-arm64
+
+          echo "=== CONFIGURING ARM64 ANDROID ==="
+
+          cmake -S . -B out/build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-30 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=23 \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod -fno-semantic-interposition" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic-functions" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/out/install/android-arm64" \
+            -DREXGLUE_ENABLE_TRACY=OFF \
+            -DREXGLUE_BUILD_TESTS=OFF \
+            -DSDL_X11=OFF \
+            -DSDL_WAYLAND=OFF \
+            > cfg.log 2>&1 || {
+              tail -n 100 cfg.log
+              exit 1
+            }
+
+          echo "=== CONFIGURATION SUCCESSFUL ==="
+          tail -n 15 cfg.log
+
+      - name: Build SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd src/gtav-recomp-src/rexglue-sdk
+
+          cmake --build out/build/android-arm64 -j4 \
+            > build.log 2>&1 || {
+              tail -n 150 build.log
+              exit 1
+            }
+
+          echo "=== BUILD SUCCESSFUL ==="
+          tail -n 15 build.log
+
+      - name: Install and collect libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd src/gtav-recomp-src/rexglue-sdk
+
+          cmake --install out/build/android-arm64 \
+            > inst.log 2>&1 || {
+              tail -n 80 inst.log
+              exit 1
+            }
+
+          mkdir -p "$GITHUB_WORKSPACE/mali-libs"
+
+          mapfile -t LIBS < <(
+            find out/install/android-arm64 -type f -name "*.so"
+          )
+
+          if [ "${#LIBS[@]}" -eq 0 ]; then
+            echo "ERROR: No shared libraries found."
+            exit 1
+          fi
+
+          for lib in "${LIBS[@]}"; do
+            cp -v "$lib" "$GITHUB_WORKSPACE/mali-libs/"
+          done
+
+          LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+
+          if [ -f "$LIBCXX" ]; then
+            cp -v "$LIBCXX" "$GITHUB_WORKSPACE/mali-libs/"
+          fi
+
+          echo "=== COLLECTED LIBRARIES ==="
+          ls -lh "$GITHUB_WORKSPACE/mali-libs"
+
+      - name: Upload Mali SDK libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: mali-sdk-libs
+          path: mali-libs/
+          if-no-files-found: error
