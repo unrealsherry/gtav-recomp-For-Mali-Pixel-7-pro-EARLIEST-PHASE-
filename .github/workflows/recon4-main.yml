@@ -1,0 +1,20 @@
+name: mali-recon4
+on: workflow_dispatch
+jobs:
+  recon:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download and extract
+        run: |
+          curl -sL --fail -o src.tar.xz https://github.com/andrewnakas/gtav-recomp/releases/download/v0.3.0/gtav-recomp-src-v0.3.0.tar.xz
+          mkdir src
+          tar --warning=no-unknown-keyword -xf src.tar.xz -C src 2>/dev/null || true
+      - name: The submodule check
+        run: |
+          cd src/gtav-recomp-src/rexglue-sdk
+          sed -n 40,100p thirdparty/CMakeLists.txt
+          echo "=== cli11 folder"
+          ls -la thirdparty/cli11 | head -20
+          echo "=== git markers"
+          ls -la .git .gitmodules 2>&1 | head
+          find thirdparty -maxdepth 2 -name ".git*" | head -20
