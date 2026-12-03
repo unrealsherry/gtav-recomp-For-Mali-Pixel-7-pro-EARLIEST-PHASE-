@@ -1,1 +1,23 @@
-
+name: mali-recon
+on: workflow_dispatch
+jobs:
+  recon:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download source archive
+        run: |
+          curl -L --fail -o src.tar.xz https://github.com/andrewnakas/gtav-recomp/releases/download/v0.3.0/gtav-recomp-src-v0.3.0.tar.xz
+          ls -lh src.tar.xz
+      - name: Extract
+        run: |
+          mkdir src
+          tar -xf src.tar.xz -C src
+          find src -maxdepth 2 -type d | head -40
+          find src -name "*.patch" | head
+      - name: Find the Mali check
+        run: |
+          grep -rIl "emulation parity" src || true
+          for f in $(grep -rIl "emulation parity" src || true); do
+            echo "=== $f"
+            grep -n -B12 -A12 "emulation parity" "$f"
+          done
