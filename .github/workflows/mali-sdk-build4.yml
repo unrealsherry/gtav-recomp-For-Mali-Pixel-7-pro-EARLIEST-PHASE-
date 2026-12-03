@@ -199,6 +199,7 @@ jobs:
           tail -n 15 build.log
 
      
+    
       - name: Install and collect libraries
         shell: bash
         run: |
@@ -206,6 +207,7 @@ jobs:
 
           cd src/gtav-recomp-src/rexglue-sdk
 
+          echo "=== INSTALL SDK ==="
           cmake --install out/build/android-arm64
 
           OUT="$GITHUB_WORKSPACE/mali-libs"
@@ -213,40 +215,52 @@ jobs:
 
           mkdir -p "$OUT" "$DEBUG"
 
+          echo "=== COLLECT SDK LIBRARIES ==="
+
           find out/install/android-arm64 -type f -name "*.so" \
             -exec cp -v {} "$OUT/" \;
 
           LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
 
+          test -f "$LIBCXX"
           cp -v "$LIBCXX" "$OUT/"
 
-          echo "=== PRESERVE UNSTRIPPED COPIES ==="
+          echo "=== PRESERVE ORIGINAL DEBUG COPIES ==="
           cp -v "$OUT"/*.so "$DEBUG/"
 
           STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
-          echo "=== STRIP RELEASE LIBRARIES ==="
+          test -x "$STRIP"
+          test -x "$READELF"
 
-          for name in librexgpu-xenos.so librexruntime.so libc++_shared.so; do
-            echo "Before stripping:"
+          echo "=== STRIP RELEASE SDK LIBRARIES ==="
+
+          for name in librexgpu-xenos.so librexruntime.so; do
+
+            echo "Before stripping: $name"
             ls -lh "$OUT/$name"
 
             "$STRIP" --strip-unneeded "$OUT/$name"
 
-            echo "After stripping:"
+            echo "After stripping: $name"
             ls -lh "$OUT/$name"
 
-                       echo "=== VERIFY 16 KB ELF ALIGNMENT: $name ==="
+            echo "=== CHECK 16 KB ELF ALIGNMENT ==="
 
-            LOAD_ALIGNMENTS="$("$READELF" -lW "$OUT/$name" | awk '$1 == "LOAD" {print $NF}')"
+            "$READELF" -lW "$OUT/$name" > "$RUNNER_TEMP/headers.txt"
 
-            if [ -z "$LOAD_ALIGNMENTS" ]; then
+            mapfile -t ALIGNMENTS < <(
+              awk '$1 == "LOAD" {print $NF}' "$RUNNER_TEMP/headers.txt"
+            )
+
+            if [ "${#ALIGNMENTS[@]}" -eq 0 ]; then
               echo "ERROR: No ELF LOAD segments found"
               exit 1
             fi
 
-            while IFS= read -r alignment; do
+            for alignment in "${ALIGNMENTS[@]}"; do
+
               value=$((alignment))
 
               if (( value < 16384 || value % 16384 != 0 )); then
@@ -255,7 +269,21 @@ jobs:
               fi
 
               echo "LOAD alignment OK: $alignment"
-            done <<< "$LOAD_ALIGNMENTS"
+
+            done
+
+            echo "16 KB ELF alignment verified: $name"
+
+          done
+
+          echo "=== VERIFY C++ RUNTIME ==="
+          ls -lh "$OUT/libc++_shared.so"
+
+          echo "=== FINAL RELEASE LIBRARIES ==="
+          ls -lh "$OUT"
+
+          echo "=== DEBUG SYMBOL COPIES ==="
+          ls -lh "$DEBUG"
 
             
       - name: Upload Mali SDK libraries
