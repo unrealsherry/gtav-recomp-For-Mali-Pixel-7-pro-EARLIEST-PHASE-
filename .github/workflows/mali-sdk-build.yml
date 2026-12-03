@@ -44,12 +44,20 @@ jobs:
           echo "ANDROID_NDK_HOME=$(ls -d $HOME/ndk/android-ndk-*)" >> $GITHUB_ENV
           which ninja || sudo apt-get install -y -qq ninja-build
 
+     
       - name: Fix archive quirks
         run: |
           cd src/gtav-recomp-src/rexglue-sdk
           find . -name '._*' -delete
-          for d in thirdparty/*/; do [ -e "${d}.git" ] || mkdir -p "${d}.git"; done
-          ls thirdparty | wc -l
+          for d in thirdparty/*/; do
+            [ -d "$d" ] || continue
+            [ -e "${d}.git" ] || mkdir -p "${d}.git"
+          done
+          echo "=== CLI11 verification ==="
+          ls -ld thirdparty/cli11 thirdparty/cli11/.git
+          test -f thirdparty/cli11/CMakeLists.txt
+          echo "CLI11 source and marker present"
+
 
       - name: Configure SDK for Android
         run: |
